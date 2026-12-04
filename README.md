@@ -6,7 +6,7 @@ A Send Location sends from one socket per address family, bound on its first sen
 
 A Receive Location keeps its socket, bound as its transport is opened (`Configured::listening`; on its first receive until 2026-11-16) (`transport::kept::Kept`): a datagram that arrives between two receives waits in its buffer for the next, where until 2026-09-27 each receive bound a socket of its own and a datagram sent between receives was lost.
 
-A message's head is written and read by `net::head` in [xmip-core-library-net](https://github.com/xmip-io/xmip-core-library-net), as every line-oriented head is, and a target and an origin by `net::Target`. Until 2026-09-28 this technology wrote and read its own head and cut the query off an origin by hand.
+A message's head is written and read by `net::head` in [xmip-core-library-net](https://github.com/xmip-io/xmip-core-library-net), as every line-oriented head is, and a target and an origin by `net::Target`. Until 2026-09-28 this technology wrote and read its own head and cut the query off an origin by hand. A header whose value would end its line, a `LOCATION` holding a CR, an LF or a NUL, is refused in words and nothing is sent, as the head's writer refuses it (open problem 287, 2026-12-05). A Receive Location listens over UDP, and says so (`Transport::listens_over`).
 
 ## Acknowledgement
 

@@ -149,7 +149,7 @@ impl SsdpTransport {
             }
             if let Some(answer) = self.answer(&message) {
                 socket
-                    .send_to(&message::format(&answer), peer)
+                    .send_to(&message::format(&answer)?, peer)
                     .map_err(|e| classify("answering a search", &e))?;
             }
         }
@@ -175,7 +175,8 @@ impl SsdpTransport {
     /// header's text, so those bytes are read as UTF-8 or refused.
     ///
     /// # Errors
-    /// Where the bytes are neither a message nor a UTF-8 location.
+    /// Where the bytes are neither a message nor a UTF-8 location, or the
+    /// location holds what would end its header's line early.
     pub fn compose(&self, bytes: &[u8]) -> Result<Vec<u8>> {
         if message::is_message(bytes) {
             return Ok(bytes.to_vec());
@@ -192,12 +193,7 @@ impl SsdpTransport {
             ),
             |a| (a.st.clone(), a.usn.clone()),
         );
-        Ok(message::format(&Message::alive(
-            &nt,
-            &usn,
-            location.trim(),
-            &self.server,
-        )))
+        message::format(&Message::alive(&nt, &usn, location.trim(), &self.server))
     }
 }
 
@@ -233,6 +229,11 @@ impl Transport for SsdpTransport {
 
     fn waiting(&self) -> transport::Waiting {
         transport::Waiting::Waits("a read of the socket waits for a datagram")
+    }
+
+    /// SSDP is HTTPU: datagrams on its multicast group's port.
+    fn listens_over(&self) -> transport::Carrier {
+        transport::Carrier::Udp
     }
 
     /// One notification or search response, from the socket the first
@@ -389,7 +390,7 @@ mod tests {
         let notifications: Vec<Vec<u8>> = (0..5)
             .map(|round| {
                 let usn = format!("uuid:{round}::upnp:rootdevice");
-                message::format(&Message::byebye("upnp:rootdevice", &usn))
+                message::format(&Message::byebye("upnp:rootdevice", &usn)).expect("formatted")
             })
             .collect();
         for notification in &notifications {
@@ -430,7 +431,8 @@ mod tests {
         let byebye = message::format(&Message::byebye(
             "upnp:rootdevice",
             "uuid:9::upnp:rootdevice",
-        ));
+        ))
+        .expect("formatted");
         node().send(&address, &byebye).expect("as it is");
         let gone = far_end.receive_datagram(&socket).expect("receiving");
         let gone = gone.taken().expect("taken");
@@ -453,6 +455,13 @@ mod tests {
                 .origin_uri
                 .contains("nt=upnp:rootdevice&usn=uuid:xmip::upnp:rootdevice")
         );
+        // Open problem 287, 2026-12-05: a location holding a line break
+        // wrote a header of its own, here a byebye inside an alive.
+        let injected = node()
+            .send(&address, b"http://x/\r\nNTS: ssdp:byebye")
+            .expect_err("a line ended early");
+        assert!(injected.message.contains("LOCATION"), "{injected}");
+        assert!(!injected.retryable, "{injected}");
     }
 
     #[test]
@@ -465,15 +474,13 @@ mod tests {
             .expect("timeout");
         let searching = std::thread::spawn(move || {
             let mut buffer = [0u8; MAX_DATAGRAM];
+            let written = |message: &Message| message::format(message).expect("formatted");
             searcher
-                .send_to(
-                    &message::format(&Message::search("urn:other:1", 1)),
-                    &address,
-                )
+                .send_to(&written(&Message::search("urn:other:1", 1)), &address)
                 .expect("other");
             assert!(searcher.recv(&mut buffer).is_err(), "not what is announced");
             searcher
-                .send_to(&message::format(&Message::search(ALL, 1)), &address)
+                .send_to(&written(&Message::search(ALL, 1)), &address)
                 .expect("all");
             let read = searcher.recv(&mut buffer).expect("answered");
             let answer = message::parse(&buffer[..read]).expect("parse");
@@ -487,7 +494,7 @@ mod tests {
                 Some("http://10.0.0.5:8080/desc.xml")
             );
             searcher
-                .send_to(&message::format(&answer), &address)
+                .send_to(&written(&answer), &address)
                 .expect("a response arriving");
         });
         let arrived = far_end.receive_datagram(&socket).expect("the response");

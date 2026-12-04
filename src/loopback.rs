@@ -57,7 +57,7 @@ impl Reading for SsdpTransport {
         for n in 0..usize::MAX {
             let search = Message::search(&format!("{STREAM}{n}"), 1);
             socket
-                .send_to(&message::format(&search), &device)
+                .send_to(&message::format(&search)?, &device)
                 .map_err(|e| classify("searching", &e))?;
             let answer = self.receive_datagram(socket)?.taken()?;
             let response = message::parse(&answer.bytes)?;
@@ -87,7 +87,7 @@ impl Loopback for SsdpTransport {
         let (device, _) = socket::bind_udp("127.0.0.1:0", self.timeout)?;
         let alive = Message::alive(DEVICE, USN, LOCATION, &self.server);
         device
-            .send_to(&message::format(&alive), address)
+            .send_to(&message::format(&alive)?, address)
             .map_err(|e| classify("announcing", &e))?;
         let chunks = payload.chunks(CHUNK).count();
         let mut buffer = vec![0u8; MAX_DATAGRAM];
@@ -98,7 +98,7 @@ impl Loopback for SsdpTransport {
             let search = message::parse(&buffer[..read])?;
             let n = chunk_asked(search.notification_type())?;
             device
-                .send_to(&self.response(payload, n), peer)
+                .send_to(&self.response(payload, n)?, peer)
                 .map_err(|e| classify("answering a search", &e))?;
             if n >= chunks {
                 return Ok(());
@@ -109,7 +109,7 @@ impl Loopback for SsdpTransport {
 
 impl SsdpTransport {
     /// The response to a search for chunk `n` of `payload`.
-    fn response(&self, payload: &[u8], n: usize) -> Vec<u8> {
+    fn response(&self, payload: &[u8], n: usize) -> Result<Vec<u8>> {
         let response = Message::response(&format!("{STREAM}{n}"), USN, LOCATION, &self.server);
         let response = match payload.chunks(CHUNK).nth(n) {
             Some(chunk) => response.with(HEADER, &hex::encode(chunk)),

@@ -131,12 +131,16 @@ impl Message {
 }
 
 /// `message` as the datagram.
-#[must_use]
-pub fn format(message: &Message) -> Vec<u8> {
+///
+/// # Errors
+/// Where a header is one HTTP's writer refuses (`net::head::field`): a
+/// value holding a CR, an LF or a NUL — a location a Message's body named,
+/// say — which would end its line early and write a header of its own.
+pub fn format(message: &Message) -> Result<Vec<u8>> {
     let mut out = format!("{}\r\n", message.kind.start_line());
-    head::write_fields(&mut out, &message.headers);
+    head::write_fields(&mut out, &message.headers)?;
     out.push_str("\r\n");
-    out.into_bytes()
+    Ok(out.into_bytes())
 }
 
 /// Whether `bytes` already open with one of the three start lines.
@@ -171,6 +175,11 @@ pub fn parse(bytes: &[u8]) -> Result<Message> {
 mod tests {
     use super::*;
 
+    /// `message` as its datagram, which every message here is.
+    fn written(message: &Message) -> Vec<u8> {
+        format(message).expect("formatted")
+    }
+
     #[test]
     fn each_kind_round_trips_and_headers_read_without_case() {
         let alive = Message::alive(
@@ -179,7 +188,7 @@ mod tests {
             "http://10.0.0.5/d.xml",
             "xmip/0.1",
         );
-        let bytes = format(&alive);
+        let bytes = written(&alive);
         assert!(bytes.starts_with(b"NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"));
         assert!(bytes.ends_with(b"USN: uuid:1::upnp:rootdevice\r\n\r\n"));
         assert!(is_message(&bytes));
@@ -188,15 +197,15 @@ mod tests {
         assert_eq!(back.header("location"), Some("http://10.0.0.5/d.xml"));
         assert_eq!(back.header("Nts"), Some(ALIVE));
         assert_eq!(back.notification_type(), "upnp:rootdevice");
-        let search = parse(&format(&Message::search(ALL, 2))).expect("search");
+        let search = parse(&written(&Message::search(ALL, 2))).expect("search");
         assert_eq!(search.kind, Kind::Search);
         assert_eq!(search.header("MAN"), Some("\"ssdp:discover\""));
         assert_eq!(search.notification_type(), ALL);
-        let response = parse(&format(&Message::response("st", "usn", "loc", "srv"))).expect("ok");
+        let response = parse(&written(&Message::response("st", "usn", "loc", "srv"))).expect("ok");
         assert_eq!(response.kind, Kind::Response);
         assert_eq!(response.header("EXT"), Some(""));
         assert_eq!(
-            parse(&format(&Message::byebye("nt", "usn")))
+            parse(&written(&Message::byebye("nt", "usn")))
                 .expect("bye")
                 .header("NTS"),
             Some(BYEBYE)
@@ -222,5 +231,17 @@ mod tests {
             !is_message(b"http://10.0.0.5/d.xml"),
             "a location is not a message"
         );
+    }
+
+    /// Open problem 287, 2026-12-05: a header value holding a line break
+    /// was written as handed and wrote a header of its own.
+    #[test]
+    fn a_header_that_would_end_its_line_early_is_refused() {
+        for location in ["http://a/d.xml\r\nNTS: ssdp:byebye", "http://a\n", "a\0b"] {
+            let alive = Message::alive("upnp:rootdevice", "uuid:1", location, "xmip/0.1");
+            let refused = format(&alive).expect_err(location);
+            assert!(refused.message.contains("LOCATION"), "{refused}");
+            assert!(!refused.retryable, "the same next time: {refused}");
+        }
     }
 }
