@@ -3,7 +3,7 @@ name = "xmip-core-transport-ssdp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-transport-ssdp"
+repository = "https://github.com/xmip-io/xmip-core-transport-ssdp"
 description = "SSDP transport: UPnP discovery over UDP — alive and byebye notifications and search responses arrive as Streams, a Send Location announces or searches. A xmip-core-transport technology."
 publish.workspace = true
 
