@@ -1,12 +1,14 @@
 # xmip-core-transport-ssdp
 
-SSDP transport: UPnP discovery over UDP — alive and byebye notifications and search responses arrive as Streams, a Send Location announces or searches. A technology of [xmip-core-transport](https://github.com/xmip-io/xmip-core-transport).
+SSDP transport: the Simple Service Discovery Protocol of Universal Plug and Play (UPnP), the Hypertext Transfer Protocol (HTTP) over the User Datagram Protocol (UDP). One notification or search response is one Stream, its whole text. A Receive Location joins the multicast group and takes what devices announce, `ssdp:alive` and `ssdp:byebye`, or sits at a unicast address and takes the answers to its own searches; a Send Location announces a device or searches for one. A technology of [xmip-core-transport](https://github.com/xmip-io/xmip-core-transport).
 
-A Send Location sends from one socket per address family, bound on its first send and kept by the transport and its clones (`transport::sender::Sender`), so an IPv6 target is reached too; until 2026-09-27 every send bound a new IPv4 socket.
+## Announcing and searching
 
-A Receive Location keeps its socket, bound as its transport is opened (`Configured::listening`; on its first receive until 2026-11-16) (`transport::kept::Kept`): a datagram that arrives between two receives waits in its buffer for the next, where until 2026-09-27 each receive bound a socket of its own and a datagram sent between receives was lost.
+A Receive Location's address is the group, `239.255.255.250:1900`, or a unicast address. An address in 224.0.0.0/4 is joined: the socket binds its port on every interface and joins the group. An arrival's origin carries what the headers said, `ssdp://peer?nt=upnp:rootdevice&usn=uuid:…::upnp:rootdevice&nts=ssdp:alive`; for a search response `nt` is its `ST` and `nts` is empty. A Location given `st`, `usn` and `location` announces that device: its Receive Location answers an `M-SEARCH` for that `st`, or for `ssdp:all`, unicast to the searcher, and passes every other search over.
 
-A message's head is written and read by `net::head` in [xmip-core-library-net](https://github.com/xmip-io/xmip-core-library-net), as every line-oriented head is, and a target and an origin by `net::Target`. Until 2026-09-28 this technology wrote and read its own head and cut the query off an origin by hand. A header whose value would end its line, a `LOCATION` holding a CR, an LF or a NUL, is refused in words and nothing is sent, as the head's writer refuses it (open problem 287, 2026-12-05). A Receive Location listens over UDP, and says so (`Transport::listens_over`).
+A send goes to `ssdp://host:port` or a bare `host:port`. Bytes that open with `NOTIFY`, `M-SEARCH` or `HTTP/` go as they are; any other bytes are a location, sent as a `NOTIFY` `ssdp:alive` under the `st` and `usn` the Location announces, `upnp:rootdevice` and `uuid:xmip::upnp:rootdevice` where it announces none. A location is text: one that is not UTF-8 is refused, and so is one holding a carriage return, a line feed or a NUL, with nothing sent, as the head's writer refuses any field that would end its line. A message's head is written and read by `net::head` in [xmip-core-library-net](https://github.com/xmip-io/xmip-core-library-net), and a target by `net::Target`.
+
+A Send Location sends from one socket per address family, bound on its first send and kept by the transport and its clones (`transport::sender::Sender`), so an IPv6 target is reached too. A Receive Location keeps the socket its open binds (`Configured::listening`, `transport::kept::Kept`), so an announcement made between two receives waits for the next. It listens over UDP, and says so (`Transport::listens_over`).
 
 ## Acknowledgement
 
@@ -15,21 +17,22 @@ datagram nobody answers, so its device is never told how the receive cycle
 ended, and a crash before the Stream is durable loses it. Each message arrives
 whole.
 
+## Security
+
+- **The wire.** In the clear, both ways: UDP datagrams, multicast or unicast.
+- **What it presents.** Nothing: the crate declares no frame (`Configured::FRAMES`), and an SSDP Location naming a `secret` is refused as its node starts. An arrival names its peer's address alone.
+- **Not spoken yet.** Nothing: SSDP's standard defines no protection of its own (open problem 278).
+
 ## The declaration
 
-What a Location of this technology is configured with is two `const`s in its
-`declaration` module, `src/declaration.rs`, beside the code, which
-`Configured` reads (ADR-0064, amendment 2026-11-26):
-`declaration::SETTINGS`, `st`, `usn`, `location` and `timeout`, and
-`SCHEMES`, `ssdp`. Built with its `declaration` feature alone
-(`--no-default-features --features declaration`), the crate is those and
-nothing more: its code and every crate the code is built on are behind the
-default feature. So the library the surfaces load carries it without the
-code, through the gathering crate xmip-core-declaration (open problem 48),
-and the language server and the desktop suggest and check an SSDP Location's
-settings though no node in their process loaded the technology.
-`test/Declaration.Test.ps1` in the estate holds that the declaration builds
-nothing the transport capability does not.
+`src/declaration.rs` declares `st`, `usn`, `location` and `timeout` and the scheme `ssdp`, which `Configured` reads; the crate builds with its `declaration` feature alone, as the capability's guide says: [The declaration](https://github.com/xmip-io/xmip-core-transport/blob/main/doc/adding-a-transport.md#the-declaration). `st`, `usn` and `location` are given together or not at all.
+
+| setting | side | default | what it sets |
+| --- | --- | --- | --- |
+| `st` | both | optional | the search target this node announces and answers for |
+| `usn` | both | optional | the unique service name this node announces |
+| `location` | both | optional | the address of the description this node announces |
+| `timeout` | receive | optional | the wait for a message; unbounded without it |
 
 ## Verification
 
