@@ -1,4 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads SSDP a Party sent: a length or offset that does not fit is refused, never \
+                  a panic; the tests index bytes they wrote themselves"
+    )
+)]
 
 //! Streams that arrive as SSDP messages. One notification or search
 //! response is one Stream: the whole HTTPU text, with what its headers
@@ -79,7 +88,7 @@ pub struct Announcement {
 }
 
 #[cfg(feature = "default")]
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct SsdpTransport {
     bind: String,
     announcing: Option<Announcement>,
@@ -140,12 +149,10 @@ impl SsdpTransport {
     pub fn receive_datagram(&self, socket: &UdpSocket) -> Result<Arrived> {
         let mut buffer = vec![0u8; MAX_DATAGRAM];
         loop {
-            let (read, peer) = socket
-                .recv_from(&mut buffer)
-                .map_err(|e| classify("receiving a datagram", &e))?;
-            let message = message::parse(&buffer[..read])?;
+            let (datagram, peer) = socket::receive_datagram(socket, &mut buffer)?;
+            let message = message::parse(datagram)?;
             if message.kind != Kind::Search {
-                return Ok(arrived(peer, &message, &buffer[..read]));
+                return Ok(arrived(peer, &message, datagram));
             }
             if let Some(answer) = self.answer(&message) {
                 socket
@@ -181,19 +188,18 @@ impl SsdpTransport {
         if message::is_message(bytes) {
             return Ok(bytes.to_vec());
         }
-        let location = std::str::from_utf8(bytes).map_err(|refused| {
+        let location = str::from_utf8(bytes).map_err(|refused| {
             protocol_error(format!(
                 "neither an SSDP message nor a location in UTF-8 text: {refused}"
             ))
         })?;
-        let (nt, usn) = self.announcing.as_ref().map_or(
-            (
-                "upnp:rootdevice".to_string(),
-                "uuid:xmip::upnp:rootdevice".to_string(),
-            ),
-            |a| (a.st.clone(), a.usn.clone()),
-        );
-        message::format(&Message::alive(&nt, &usn, location.trim(), &self.server))
+        let (nt, usn) = self
+            .announcing
+            .as_ref()
+            .map_or(("upnp:rootdevice", "uuid:xmip::upnp:rootdevice"), |a| {
+                (a.st.as_str(), a.usn.as_str())
+            });
+        message::format(&Message::alive(nt, usn, location.trim(), &self.server))
     }
 }
 
@@ -210,7 +216,7 @@ fn arrived(peer: SocketAddr, message: &Message, raw: &[u8]) -> Arrived {
         raw,
         Acknowledgement::at_most_once(AT_MOST_ONCE),
     )
-    .from_peer(peer)
+    .observing_peer(peer)
 }
 
 #[cfg(feature = "default")]
@@ -300,6 +306,7 @@ impl Configured for SsdpTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
     use std::net::Ipv4Addr;
     use transport::loopback::Loopback;
     use transport::payload::edge_payloads;
@@ -323,7 +330,10 @@ mod tests {
             panic!("a Send Location waits for nothing");
         };
         assert!(refused.message.contains("\"timeout\""), "{refused}");
-        assert!(SsdpTransport::open("h:1", Applies::Send, &given[..1]).is_err());
+        assert_matches!(
+            SsdpTransport::open("h:1", Applies::Send, &given[..1]),
+            Err(_)
+        );
     }
 
     fn node() -> SsdpTransport {
@@ -352,8 +362,8 @@ mod tests {
         let long = vec![0x2a; 5000];
         assert_eq!(loopback.round(&long).expect("long").bytes, long);
         assert_eq!(loopback.round(b"").expect("empty").bytes, [] as [u8; 0]);
-        assert!(loopback.ceiling().is_none());
-        assert!(loopback.refuses(opaque).is_none());
+        assert_matches!(loopback.ceiling(), None);
+        assert_matches!(loopback.refuses(opaque), None);
     }
 
     #[test]
@@ -387,12 +397,10 @@ mod tests {
             .bound(|| far_end.bind_udp())
             .expect("bound");
         let address = far_end.receiving.address().expect("address");
-        let notifications: Vec<Vec<u8>> = (0..5)
-            .map(|round| {
-                let usn = format!("uuid:{round}::upnp:rootdevice");
-                message::format(&Message::byebye("upnp:rootdevice", &usn)).expect("formatted")
-            })
-            .collect();
+        let notifications = Vec::from_fn(5, |round| {
+            let usn = format!("uuid:{round}::upnp:rootdevice");
+            message::format(&Message::byebye("upnp:rootdevice", &usn)).expect("formatted")
+        });
         for notification in &notifications {
             node().send(address, notification).expect("notified");
         }
@@ -478,7 +486,7 @@ mod tests {
             searcher
                 .send_to(&written(&Message::search("urn:other:1", 1)), &address)
                 .expect("other");
-            assert!(searcher.recv(&mut buffer).is_err(), "not what is announced");
+            assert_matches!(searcher.recv(&mut buffer), Err(_), "not what is announced");
             searcher
                 .send_to(&written(&Message::search(ALL, 1)), &address)
                 .expect("all");
@@ -503,8 +511,9 @@ mod tests {
              &usn=uuid:1234::urn:schemas-upnp-org:device:Printer:1&nts="
         ));
         searching.join().expect("thread");
-        assert!(
-            node().answer(&Message::search(ALL, 1)).is_none(),
+        assert_matches!(
+            node().answer(&Message::search(ALL, 1)),
+            None,
             "nothing announced"
         );
     }

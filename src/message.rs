@@ -158,22 +158,24 @@ pub fn is_message(bytes: &[u8]) -> bool {
 /// HTTP's reader passes it over.
 pub fn parse(bytes: &[u8]) -> Result<Message> {
     let lines = head::read_head(&mut &bytes[..])?;
-    let start = lines.first().map_or("", |line| line.trim());
-    let kind = match start.split_whitespace().collect::<Vec<_>>()[..] {
-        ["NOTIFY", "*", "HTTP/1.1"] => Kind::Notify,
-        ["M-SEARCH", "*", "HTTP/1.1"] => Kind::Search,
-        ["HTTP/1.1", "200", ..] => Kind::Response,
+    let start = lines.first().map_or_default(|line| line.trim());
+    let mut words = start.split_whitespace();
+    let kind = match (words.next(), words.next(), words.next(), words.next()) {
+        (Some("NOTIFY"), Some("*"), Some("HTTP/1.1"), None) => Kind::Notify,
+        (Some("M-SEARCH"), Some("*"), Some("HTTP/1.1"), None) => Kind::Search,
+        (Some("HTTP/1.1"), Some("200"), ..) => Kind::Response,
         _ => return Err(protocol_error(format!("not an SSDP start line: {start:?}"))),
     };
     Ok(Message {
         kind,
-        headers: head::fields(&lines[1..])?,
+        headers: head::fields(lines.get(1..).unwrap_or_default())?,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     /// `message` as its datagram, which every message here is.
     fn written(message: &Message) -> Vec<u8> {
@@ -217,16 +219,17 @@ mod tests {
 
     #[test]
     fn what_is_not_httpu_is_refused() {
-        assert!(parse(b"GET / HTTP/1.1\r\n\r\n").is_err(), "a request");
-        assert!(parse(b"NOTIFY / HTTP/1.1\r\n\r\n").is_err(), "not *");
-        assert!(parse(b"HTTP/1.1 404 Not Found\r\n\r\n").is_err(), "not 200");
+        assert_matches!(parse(b"GET / HTTP/1.1\r\n\r\n"), Err(_), "a request");
+        assert_matches!(parse(b"NOTIFY / HTTP/1.1\r\n\r\n"), Err(_), "not *");
+        assert_matches!(parse(b"HTTP/1.1 404 Not Found\r\n\r\n"), Err(_), "not 200");
         let passed = parse(b"NOTIFY * HTTP/1.1\r\nno colon\r\nNT: a\r\n\r\n").expect("read");
         assert_eq!(passed.headers, [("NT".to_string(), "a".to_string())]);
-        assert!(
-            parse(b"NOTIFY * HTTP/1.1\r\nNT : a\r\n\r\n").is_err(),
+        assert_matches!(
+            parse(b"NOTIFY * HTTP/1.1\r\nNT : a\r\n\r\n"),
+            Err(_),
             "space before :"
         );
-        assert!(parse(&[0xff]).is_err(), "not text");
+        assert_matches!(parse(&[0xff]), Err(_), "not text");
         assert!(
             !is_message(b"http://10.0.0.5/d.xml"),
             "a location is not a message"

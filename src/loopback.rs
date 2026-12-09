@@ -95,7 +95,7 @@ impl Loopback for SsdpTransport {
             let (read, peer) = device
                 .recv_from(&mut buffer)
                 .map_err(|e| classify("awaiting a search", &e))?;
-            let search = message::parse(&buffer[..read])?;
+            let search = message::parse(buffer.get(..read).unwrap_or_default())?;
             let n = chunk_asked(search.notification_type())?;
             device
                 .send_to(&self.response(payload, n)?, peer)
@@ -138,16 +138,17 @@ fn chunk_asked(st: &str) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn a_search_names_its_chunk_and_an_origin_its_peer() {
         assert_eq!(chunk_asked("urn:xmip:stream:12").expect("asked"), 12);
-        assert!(chunk_asked("ssdp:all").is_err());
+        assert_matches!(chunk_asked("ssdp:all"), Err(_));
         assert_eq!(
             peer_of("ssdp://127.0.0.1:1900?nt=x&usn=y&nts=ssdp:alive").expect("peer"),
             "127.0.0.1:1900"
         );
-        assert!(peer_of("ssdp://?nt=x").is_err());
-        assert!(peer_of("http://127.0.0.1:1900").is_err());
+        assert_matches!(peer_of("ssdp://?nt=x"), Err(_));
+        assert_matches!(peer_of("http://127.0.0.1:1900"), Err(_));
     }
 }
