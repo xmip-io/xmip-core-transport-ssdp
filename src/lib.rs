@@ -306,14 +306,13 @@ mod tests {
 
     #[test]
     fn ssdp_declares_its_settings_and_reads_through_them() {
-        use xcore::settings::{Applies, Given};
-        assert_eq!(SsdpTransport::SETTINGS.problems(), Vec::<String>::new());
-        let text = |name: &str, value: &str| (name.to_string(), Given::Text(value.to_string()));
+        use xcore::settings::{Applies, given};
+        SsdpTransport::SETTINGS.assert_sound();
         let given = [
-            text("st", "urn:xmip:device:node:1"),
-            text("usn", "uuid:n1::urn:xmip:device:node:1"),
-            text("location", "http://10.0.0.5/node.xml"),
-            text("timeout", "2s"),
+            given("st", "urn:xmip:device:node:1"),
+            given("usn", "uuid:n1::urn:xmip:device:node:1"),
+            given("location", "http://10.0.0.5/node.xml"),
+            given("timeout", "2s"),
         ];
         let built = SsdpTransport::open(GROUP, Applies::Receive, &given).expect("configured");
         let announcing = built.announcing.as_ref().expect("announcing");
