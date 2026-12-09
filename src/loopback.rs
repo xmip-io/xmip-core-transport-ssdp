@@ -55,7 +55,7 @@ impl Reading for SsdpTransport {
         let device = peer_of(&alive.origin_uri)?;
         let mut bytes = Vec::new();
         for n in 0..usize::MAX {
-            let search = Message::search(&format!("{STREAM}{n}"), 1);
+            let search = Message::search(format!("{STREAM}{n}"), 1);
             socket
                 .send_to(&message::format(&search)?, &device)
                 .map_err(|e| classify("searching", &e))?;
@@ -110,9 +110,9 @@ impl Loopback for SsdpTransport {
 impl SsdpTransport {
     /// The response to a search for chunk `n` of `payload`.
     fn response(&self, payload: &[u8], n: usize) -> Result<Vec<u8>> {
-        let response = Message::response(&format!("{STREAM}{n}"), USN, LOCATION, &self.server);
+        let response = Message::response(format!("{STREAM}{n}"), USN, LOCATION, &self.server);
         let response = match payload.chunks(CHUNK).nth(n) {
-            Some(chunk) => response.with(HEADER, &hex::encode(chunk)),
+            Some(chunk) => response.with(HEADER, hex::encode(chunk)),
             None => response,
         };
         message::format(&response)

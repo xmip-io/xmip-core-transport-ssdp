@@ -56,10 +56,19 @@ impl Message {
         }
     }
 
-    /// With `name: value` appended.
+    /// A message of `kind` with room for `headers`, the count each message
+    /// below is written with.
+    fn holding(kind: Kind, headers: usize) -> Self {
+        Self {
+            kind,
+            headers: Vec::with_capacity(headers),
+        }
+    }
+
+    /// With `name: value` appended; a value built for the header moves in.
     #[must_use]
-    pub fn with(mut self, name: &str, value: &str) -> Self {
-        self.headers.push((name.to_string(), value.to_string()));
+    pub fn with(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.headers.push((name.to_string(), value.into()));
         self
     }
 
@@ -75,7 +84,7 @@ impl Message {
     /// `NOTIFY` that `usn` of type `nt` is at `location`.
     #[must_use]
     pub fn alive(nt: &str, usn: &str, location: &str, server: &str) -> Self {
-        Self::new(Kind::Notify)
+        Self::holding(Kind::Notify, 7)
             .with("HOST", GROUP)
             .with("CACHE-CONTROL", "max-age=1800")
             .with("LOCATION", location)
@@ -88,7 +97,7 @@ impl Message {
     /// `NOTIFY` that `usn` of type `nt` has gone.
     #[must_use]
     pub fn byebye(nt: &str, usn: &str) -> Self {
-        Self::new(Kind::Notify)
+        Self::holding(Kind::Notify, 4)
             .with("HOST", GROUP)
             .with("NT", nt)
             .with("NTS", BYEBYE)
@@ -97,18 +106,18 @@ impl Message {
 
     /// `M-SEARCH` for `st`, answers spread over `mx` seconds.
     #[must_use]
-    pub fn search(st: &str, mx: u8) -> Self {
-        Self::new(Kind::Search)
+    pub fn search(st: impl Into<String>, mx: u8) -> Self {
+        Self::holding(Kind::Search, 4)
             .with("HOST", GROUP)
             .with("MAN", "\"ssdp:discover\"")
-            .with("MX", &mx.to_string())
+            .with("MX", mx.to_string())
             .with("ST", st)
     }
 
     /// The answer to a search: `usn` of type `st` is at `location`.
     #[must_use]
-    pub fn response(st: &str, usn: &str, location: &str, server: &str) -> Self {
-        Self::new(Kind::Response)
+    pub fn response(st: impl Into<String>, usn: &str, location: &str, server: &str) -> Self {
+        Self::holding(Kind::Response, 6)
             .with("CACHE-CONTROL", "max-age=1800")
             .with("EXT", "")
             .with("LOCATION", location)
@@ -137,7 +146,15 @@ impl Message {
 /// value holding a CR, an LF or a NUL — a location a Message's body named,
 /// say — which would end its line early and write a header of its own.
 pub fn format(message: &Message) -> Result<Vec<u8>> {
-    let mut out = format!("{}\r\n", message.kind.start_line());
+    let start = message.kind.start_line();
+    // Its length is known before it is written: one allocation, no growth.
+    let length = message
+        .headers
+        .iter()
+        .map(|(name, value)| name.len().saturating_add(value.len()).saturating_add(4))
+        .fold(start.len().saturating_add(4), usize::saturating_add);
+    let mut out = String::with_capacity(length);
+    out.extend([start, "\r\n"]);
     head::write_fields(&mut out, &message.headers)?;
     out.push_str("\r\n");
     Ok(out.into_bytes())

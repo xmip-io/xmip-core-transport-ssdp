@@ -52,6 +52,8 @@ pub mod loopback;
 pub mod message;
 
 #[cfg(feature = "default")]
+use std::borrow::Cow;
+#[cfg(feature = "default")]
 use std::net::{SocketAddr, UdpSocket};
 #[cfg(feature = "default")]
 use std::time::Duration;
@@ -177,16 +179,16 @@ impl SsdpTransport {
         })
     }
 
-    /// `bytes` as a message: as they are when they already are one, else
-    /// an `ssdp:alive` at that location. A location is the `LOCATION`
+    /// `bytes` as a message: as they are, lent, when they already are one,
+    /// else an `ssdp:alive` at that location. A location is the `LOCATION`
     /// header's text, so those bytes are read as UTF-8 or refused.
     ///
     /// # Errors
     /// Where the bytes are neither a message nor a UTF-8 location, or the
     /// location holds what would end its header's line early.
-    pub fn compose(&self, bytes: &[u8]) -> Result<Vec<u8>> {
+    pub fn compose<'b>(&self, bytes: &'b [u8]) -> Result<Cow<'b, [u8]>> {
         if message::is_message(bytes) {
-            return Ok(bytes.to_vec());
+            return Ok(Cow::Borrowed(bytes));
         }
         let location = str::from_utf8(bytes).map_err(|refused| {
             protocol_error(format!(
@@ -199,7 +201,7 @@ impl SsdpTransport {
             .map_or(("upnp:rootdevice", "uuid:xmip::upnp:rootdevice"), |a| {
                 (a.st.as_str(), a.usn.as_str())
             });
-        message::format(&Message::alive(nt, usn, location.trim(), &self.server))
+        message::format(&Message::alive(nt, usn, location.trim(), &self.server)).map(Cow::Owned)
     }
 }
 
