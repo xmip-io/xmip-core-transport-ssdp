@@ -56,10 +56,19 @@ impl Message {
         }
     }
 
-    /// With `name: value` appended.
+    /// A message of `kind` with room for `headers`, the count each message
+    /// below is written with.
+    fn holding(kind: Kind, headers: usize) -> Self {
+        Self {
+            kind,
+            headers: Vec::with_capacity(headers),
+        }
+    }
+
+    /// With `name: value` appended; a value built for the header moves in.
     #[must_use]
-    pub fn with(mut self, name: &str, value: &str) -> Self {
-        self.headers.push((name.to_string(), value.to_string()));
+    pub fn with(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.headers.push((name.to_string(), value.into()));
         self
     }
 
@@ -75,7 +84,7 @@ impl Message {
     /// `NOTIFY` that `usn` of type `nt` is at `location`.
     #[must_use]
     pub fn alive(nt: &str, usn: &str, location: &str, server: &str) -> Self {
-        Self::new(Kind::Notify)
+        Self::holding(Kind::Notify, 7)
             .with("HOST", GROUP)
             .with("CACHE-CONTROL", "max-age=1800")
             .with("LOCATION", location)
@@ -88,7 +97,7 @@ impl Message {
     /// `NOTIFY` that `usn` of type `nt` has gone.
     #[must_use]
     pub fn byebye(nt: &str, usn: &str) -> Self {
-        Self::new(Kind::Notify)
+        Self::holding(Kind::Notify, 4)
             .with("HOST", GROUP)
             .with("NT", nt)
             .with("NTS", BYEBYE)
@@ -97,18 +106,18 @@ impl Message {
 
     /// `M-SEARCH` for `st`, answers spread over `mx` seconds.
     #[must_use]
-    pub fn search(st: &str, mx: u8) -> Self {
-        Self::new(Kind::Search)
+    pub fn search(st: impl Into<String>, mx: u8) -> Self {
+        Self::holding(Kind::Search, 4)
             .with("HOST", GROUP)
             .with("MAN", "\"ssdp:discover\"")
-            .with("MX", &mx.to_string())
+            .with("MX", mx.to_string())
             .with("ST", st)
     }
 
     /// The answer to a search: `usn` of type `st` is at `location`.
     #[must_use]
-    pub fn response(st: &str, usn: &str, location: &str, server: &str) -> Self {
-        Self::new(Kind::Response)
+    pub fn response(st: impl Into<String>, usn: &str, location: &str, server: &str) -> Self {
+        Self::holding(Kind::Response, 6)
             .with("CACHE-CONTROL", "max-age=1800")
             .with("EXT", "")
             .with("LOCATION", location)
@@ -137,7 +146,15 @@ impl Message {
 /// value holding a CR, an LF or a NUL — a location a Message's body named,
 /// say — which would end its line early and write a header of its own.
 pub fn format(message: &Message) -> Result<Vec<u8>> {
-    let mut out = format!("{}\r\n", message.kind.start_line());
+    let start = message.kind.start_line();
+    // Its length is known before it is written: one allocation, no growth.
+    let length = message
+        .headers
+        .iter()
+        .map(|(name, value)| name.len().saturating_add(value.len()).saturating_add(4))
+        .fold(start.len().saturating_add(4), usize::saturating_add);
+    let mut out = String::with_capacity(length);
+    out.extend([start, "\r\n"]);
     head::write_fields(&mut out, &message.headers)?;
     out.push_str("\r\n");
     Ok(out.into_bytes())
@@ -158,22 +175,24 @@ pub fn is_message(bytes: &[u8]) -> bool {
 /// HTTP's reader passes it over.
 pub fn parse(bytes: &[u8]) -> Result<Message> {
     let lines = head::read_head(&mut &bytes[..])?;
-    let start = lines.first().map_or("", |line| line.trim());
-    let kind = match start.split_whitespace().collect::<Vec<_>>()[..] {
-        ["NOTIFY", "*", "HTTP/1.1"] => Kind::Notify,
-        ["M-SEARCH", "*", "HTTP/1.1"] => Kind::Search,
-        ["HTTP/1.1", "200", ..] => Kind::Response,
+    let start = lines.first().map_or_default(|line| line.trim());
+    let mut words = start.split_whitespace();
+    let kind = match (words.next(), words.next(), words.next(), words.next()) {
+        (Some("NOTIFY"), Some("*"), Some("HTTP/1.1"), None) => Kind::Notify,
+        (Some("M-SEARCH"), Some("*"), Some("HTTP/1.1"), None) => Kind::Search,
+        (Some("HTTP/1.1"), Some("200"), ..) => Kind::Response,
         _ => return Err(protocol_error(format!("not an SSDP start line: {start:?}"))),
     };
     Ok(Message {
         kind,
-        headers: head::fields(&lines[1..])?,
+        headers: head::fields(lines.get(1..).unwrap_or_default())?,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     /// `message` as its datagram, which every message here is.
     fn written(message: &Message) -> Vec<u8> {
@@ -217,16 +236,17 @@ mod tests {
 
     #[test]
     fn what_is_not_httpu_is_refused() {
-        assert!(parse(b"GET / HTTP/1.1\r\n\r\n").is_err(), "a request");
-        assert!(parse(b"NOTIFY / HTTP/1.1\r\n\r\n").is_err(), "not *");
-        assert!(parse(b"HTTP/1.1 404 Not Found\r\n\r\n").is_err(), "not 200");
+        assert_matches!(parse(b"GET / HTTP/1.1\r\n\r\n"), Err(_), "a request");
+        assert_matches!(parse(b"NOTIFY / HTTP/1.1\r\n\r\n"), Err(_), "not *");
+        assert_matches!(parse(b"HTTP/1.1 404 Not Found\r\n\r\n"), Err(_), "not 200");
         let passed = parse(b"NOTIFY * HTTP/1.1\r\nno colon\r\nNT: a\r\n\r\n").expect("read");
         assert_eq!(passed.headers, [("NT".to_string(), "a".to_string())]);
-        assert!(
-            parse(b"NOTIFY * HTTP/1.1\r\nNT : a\r\n\r\n").is_err(),
+        assert_matches!(
+            parse(b"NOTIFY * HTTP/1.1\r\nNT : a\r\n\r\n"),
+            Err(_),
             "space before :"
         );
-        assert!(parse(&[0xff]).is_err(), "not text");
+        assert_matches!(parse(&[0xff]), Err(_), "not text");
         assert!(
             !is_message(b"http://10.0.0.5/d.xml"),
             "a location is not a message"
